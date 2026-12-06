@@ -5,7 +5,7 @@ Add-Type -AssemblyName PresentationFramework, System.Windows.Forms, System.Drawi
 $script:root = Join-Path $env:LOCALAPPDATA 'ElectricPet'
 if ($SmokeTest) { $script:root = Join-Path $env:TEMP ('ElectricPet-test-' + [guid]::NewGuid()) }
 $script:configPath = Join-Path $script:root 'settings.json'
-$script:state = [ordered]@{ size = 240; min = 100; max = 600; top = $true; left = $null; y = $null; idle = ''; hover = ''; click = '' }
+$script:state = [ordered]@{ size = 240; min = 100; max = 600; top = $true; left = $null; y = $null; idle = ''; hover = ''; click = ''; scheme = '黑白'; mode = '跟随系统'; accent = '' }
 try {
     if (Test-Path -LiteralPath $script:configPath) {
         $previous = Get-Content -Raw -LiteralPath $script:configPath | ConvertFrom-Json
@@ -20,7 +20,7 @@ function Save-Settings {
     $temp = "$script:configPath.tmp"
     $script:state | ConvertTo-Json | Set-Content -LiteralPath $temp -Encoding UTF8
     if (Test-Path -LiteralPath $script:configPath) {
-        [IO.File]::Replace($temp, $script:configPath, $null)
+        [IO.File]::Replace($temp, $script:configPath, [NullString]::Value)
     } else { [IO.File]::Move($temp, $script:configPath) }
 }
 
@@ -90,27 +90,138 @@ function Save-Position {
     Save-Settings
 }
 
+# Colors: window, sidebar, panel, text, surface, border, accent.
+$script:themes = [ordered]@{
+    '黑白' = @{
+        light = '#F1F1F1','#E7E7E7','#FFFFFF','#171717','#F6F6F6','#C6C6C6','#262626'
+        dark  = '#141414','#1B1B1B','#222222','#F4F4F4','#2D2D2D','#666666','#F4F4F4'
+    }
+    '雾紫电台' = @{
+        light = '#F3EFF8','#EAE2F3','#FFFBFF','#2F2141','#F1E8FA','#B7A6C8','#654591'
+        dark  = '#171629','#201D30','#252239','#F7F1FD','#302943','#726184','#C9AFFF'
+    }
+    '奶油手账' = @{
+        light = '#F4E8D7','#EDE0CE','#FFFDF7','#382B3B','#FFF8EC','#BCA292','#854966'
+        dark  = '#231B20','#302329','#392A30','#FFF0E3','#49363E','#8B6878','#F3B6CC'
+    }
+    '复古终端' = @{
+        light = '#E4F1E9','#D8EBE0','#F6FFF9','#132F27','#EDF8F0','#7B9F90','#17624C'
+        dark  = '#0A1918','#0C1719','#102220','#DFF7EB','#142C29','#537C70','#7FE4B5'
+    }
+}
+
+function Get-ThemeVariant {
+    switch ($script:state.mode) {
+        '日间' { return 'light' }
+        '夜间' { return 'dark' }
+    }
+    $personalize = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction SilentlyContinue
+    if ($null -ne $personalize -and $personalize.AppsUseLightTheme -eq 0) { return 'dark' }
+    return 'light'
+}
+
+function Update-Theme {
+    if (!$script:settingsWindow) { return }
+    $variant = Get-ThemeVariant
+    $name = $script:state.scheme
+    if (!$script:themes.Contains($name)) { $name = '黑白' }
+    $accent = $script:state.accent
+    $key = "$name/$variant/$accent"
+    if ($script:appliedTheme -eq $key) { return }
+    $script:appliedTheme = $key
+    $colors = $script:themes[$name][$variant]
+    $roles = 'Window','Sidebar','Panel','Text','Surface','Border','Accent'
+    $resources = $script:settingsWindow.Resources
+    for ($index = 0; $index -lt $roles.Count; $index++) {
+        $color = [Windows.Media.ColorConverter]::ConvertFromString($colors[$index])
+        $resources[$roles[$index]] = [Windows.Media.SolidColorBrush]::new($color)
+    }
+    if ($accent -match '^#[0-9a-fA-F]{6}$') {
+        $resources['Accent'] = [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($accent))
+    }
+    $channels = foreach ($channel in @($resources['Accent'].Color.R, $resources['Accent'].Color.G, $resources['Accent'].Color.B)) {
+        $value = $channel / 255.0
+        if ($value -le 0.04045) { $value / 12.92 }
+        else { [Math]::Pow(($value + 0.055) / 1.055, 2.4) }
+    }
+    $luminance = 0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2]
+    $resources['AccentText'] = if ($luminance -gt 0.179) { [Windows.Media.Brushes]::Black } else { [Windows.Media.Brushes]::White }
+}
+
+function Add-ThemeSelector([string]$Label, [string]$Setting, [string[]]$Options) {
+    Add-Label $Label
+    $picker = [Windows.Controls.ComboBox]::new()
+    $picker.Tag = $Setting
+    $picker.Margin = '0,0,0,16'
+    $picker.MaxWidth = 220
+    $picker.HorizontalAlignment = 'Left'
+    $picker.MinWidth = 160
+    foreach ($option in $Options) { $null = $picker.Items.Add($option) }
+    $picker.SelectedItem = $script:state[$Setting]
+    if ($picker.SelectedIndex -lt 0) { $picker.SelectedIndex = 0 }
+    $picker.Add_SelectionChanged({
+        $script:state[[string]$this.Tag] = [string]$this.SelectedItem
+        Update-Theme
+        Save-Settings
+    })
+    $null = $script:body.Children.Add($picker)
+}
+
 function Show-Settings {
     if ($script:settingsWindow) { $script:settingsWindow.Activate(); return }
     $script:settingsWindow = [Windows.Markup.XamlReader]::Parse(@'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  Title="电波桌宠 · 设置" Width="730" Height="530" MinWidth="560" MinHeight="430"
- WindowStartupLocation="CenterScreen" Background="#F4F5F9" FontFamily="Microsoft YaHei UI">
+ WindowStartupLocation="CenterScreen" Background="{DynamicResource Window}" Foreground="{DynamicResource Text}" FontFamily="Microsoft YaHei UI">
+ <Window.Resources>
+
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+   <Setter Property="Background" Value="{DynamicResource Surface}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+  </Style>
+  <Style TargetType="TextBox">
+   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+   <Setter Property="Background" Value="{DynamicResource Surface}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+   <Setter Property="CaretBrush" Value="{DynamicResource Text}"/>
+  </Style>
+  <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{DynamicResource Text}"/></Style>
+  <Style TargetType="ListBoxItem">
+   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+   <Setter Property="Padding" Value="10,8"/>
+   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+    <Border x:Name="Tile" Background="Transparent" Padding="{TemplateBinding Padding}" CornerRadius="6">
+     <ContentPresenter/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource Surface}"/></Trigger>
+     <Trigger Property="IsSelected" Value="True">
+      <Setter TargetName="Tile" Property="Background" Value="{DynamicResource Accent}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
+     </Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </Window.Resources>
  <Grid Margin="22">
   <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-  <DockPanel Margin="0,0,22,0">
-   <TextBlock DockPanel.Dock="Top" Text="电波桌宠" FontSize="21" FontWeight="Bold" Margin="0,0,0,18"/>
+  <DockPanel Margin="0,0,20,0" Background="{DynamicResource Sidebar}">
+   <TextBlock DockPanel.Dock="Top" Text="电波桌宠" FontSize="21" FontWeight="Bold" Margin="10,8,0,14"/>
    <ListBox Name="Nav" BorderThickness="0" Background="Transparent" FontSize="14"/>
   </DockPanel>
-  <Border Grid.Column="1" Background="White" CornerRadius="12" Padding="24">
+  <Border Grid.Column="1" Background="{DynamicResource Panel}" CornerRadius="12" Padding="24">
    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Name="Body"/></ScrollViewer>
   </Border>
  </Grid>
 </Window>
 '@)
+    $script:appliedTheme = ''
+    Update-Theme
     $nav = $script:settingsWindow.FindName('Nav')
     $script:body = $script:settingsWindow.FindName('Body')
-    foreach ($name in @('立绘与差分','桌面与互动','AI 与会话','人设与世界书','语音','主动消息与感知')) { $null = $nav.Items.Add($name) }
+    foreach ($name in @('外观','立绘与差分','桌面与互动','AI 与会话','人设与世界书','语音','主动消息与感知')) { $null = $nav.Items.Add($name) }
     $nav.Add_SelectionChanged({ Render-Settings ([string]$this.SelectedItem) })
     $script:settingsWindow.Add_Closed({ $script:settingsWindow = $null })
     $nav.SelectedIndex = 0
@@ -141,6 +252,35 @@ function Render-Settings([string]$Page) {
     $script:body.Children.Clear()
     Add-Label $Page 24
     switch ($Page) {
+        '外观' {
+            Add-ThemeSelector '明暗模式' 'mode' @('跟随系统','日间','夜间')
+            Add-ThemeSelector '主题库' 'scheme' @($script:themes.Keys)
+            Add-Label '自定义主题色'
+            Add-Label '输入 #RRGGBB，以覆盖侧栏选中色。留空则使用主题库配色。'
+            $script:accentField = [Windows.Controls.TextBox]::new()
+            $script:accentField.Text = [string]$script:state.accent
+            $script:accentField.MaxLength = 7
+            $script:accentField.MinWidth = 120
+            $script:accentField.HorizontalAlignment = 'Left'
+            $script:accentField.Margin = '0,0,0,10'
+            $null = $script:body.Children.Add($script:accentField)
+            Add-Button '应用主题色' '' {
+                $value = $script:accentField.Text.Trim()
+                if ($value -and $value -notmatch '^#[0-9a-fA-F]{6}$') {
+                    $null = [Windows.MessageBox]::Show('请输入 #RRGGBB，例如 #9F92F6。','主题色')
+                    return
+                }
+                $script:state.accent = $value
+                Update-Theme
+                Save-Settings
+            }
+            Add-Button '恢复主题库颜色' '' {
+                $script:accentField.Clear()
+                $script:state.accent = ''
+                Update-Theme
+                Save-Settings
+            }
+        }
         '立绘与差分' {
             Add-Label '从本机选图。支持 PNG、JPEG、BMP，透明立绘推荐 PNG。'
             $names = @{idle='待机立绘';hover='悬停差分';click='点击差分'}
@@ -265,6 +405,7 @@ $script:displayTimer = [Windows.Threading.DispatcherTimer]::new()
 $script:displayTimer.Interval = [TimeSpan]::FromSeconds(2)
 $script:displayKey = ''
 $script:displayTimer.Add_Tick({
+    Update-Theme
     $layout = [Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.WorkingArea.ToString() }
     $key = $layout -join '|'
     if ($key -ne $script:displayKey -and !$script:press -and $script:pet.IsVisible) {
@@ -277,13 +418,39 @@ $script:app.ShutdownMode = 'OnExplicitShutdown'
 if ($SmokeTest) {
     $script:pet.Show()
     Show-Settings
+    $script:testNav = $script:settingsWindow.FindName('Nav')
+    if ($script:testNav.SelectedItem -ne '外观') { throw 'Appearance page did not open' }
+    $selectors = @($script:body.Children | Where-Object { $_ -is [Windows.Controls.ComboBox] })
+    if ($selectors.Count -ne 2) { throw 'Theme selectors are missing' }
+    $selectors[0].SelectedItem = '夜间'
+    $selectors[1].SelectedItem = '雾紫电台'
+    if ($script:state.mode -ne '夜间' -or $script:state.scheme -ne '雾紫电台') { throw 'Theme selection event failed' }
+    if ($script:settingsWindow.Background.Color.ToString() -ne '#FF171629') { throw 'Window did not update' }
+    foreach ($theme in $script:themes.Keys) {
+        foreach ($mode in @('日间','夜间')) {
+            $script:state.scheme = $theme
+            $script:state.mode = $mode
+            Update-Theme
+            $colors = $script:themes[$theme][(Get-ThemeVariant)]
+            $expected = [Windows.Media.ColorConverter]::ConvertFromString($colors[6])
+            if ($script:settingsWindow.Resources['Accent'].Color -ne $expected) { throw "Theme failed: $theme / $mode" }
+        }
+    }
+    $script:state.mode = '跟随系统'
+    $script:state.accent = '#9F92F6'
+    Update-Theme
+    if ($script:settingsWindow.Resources['Accent'].Color.ToString() -ne '#FF9F92F6') { throw 'Custom accent failed' }
+    $script:testNav.SelectedIndex = 1
     $script:state.min = 120
     $script:state.max = 300
     $script:state.size = 400
     Apply-Size
     if ($script:pet.Width -ne 300 -or !$script:settingsWindow.IsVisible) { throw 'Smoke test failed' }
     Save-Settings
-    if ((Get-Content -Raw $script:configPath | ConvertFrom-Json).size -ne 300) { throw 'Persistence failed' }
+    $persisted = Get-Content -Raw $script:configPath | ConvertFrom-Json
+    if ($persisted.size -ne 300 -or $persisted.mode -ne '跟随系统' -or $persisted.scheme -ne '复古终端' -or $persisted.accent -ne '#9F92F6') {
+        throw 'Persistence failed'
+    }
     Remove-Item -LiteralPath $script:configPath
     $script:settingsWindow.Close()
     $script:app.Shutdown()
