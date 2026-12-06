@@ -8,7 +8,7 @@ Push-Location $PSScriptRoot
 try {
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$Output" /win32icon:assets/pet.ico `
         "/reference:$($automation.FullName)" /reference:System.Net.Http.dll /reference:System.Security.dll /reference:System.Windows.Forms.dll `
-        /resource:ElectricPet.ps1,ElectricPet.ps1 /resource:Ai.ps1,Ai.ps1 /resource:assets/idle.png,idle.png `
+        /resource:ElectricPet.ps1,ElectricPet.ps1 /resource:Ai.ps1,Ai.ps1 /resource:DesktopUi.ps1,DesktopUi.ps1 /resource:Companionship.ps1,Companionship.ps1 /resource:Voice.ps1,Voice.ps1 /resource:assets/idle.png,idle.png `
         /resource:assets/hover.png,hover.png /resource:assets/click.png,click.png /resource:assets/pet.ico,pet.ico Launcher.cs
     if ($LASTEXITCODE -ne 0) { throw "EXE 编译失败，退出码 $LASTEXITCODE。" }
 } finally { Pop-Location }

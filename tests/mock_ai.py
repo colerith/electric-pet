@@ -1,4 +1,6 @@
+import io
 import json
+import wave
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +15,24 @@ class Api(BaseHTTPRequestHandler):
         try:
             protocol = self.path.split('/')[1]
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if protocol in ('fish','minimax'):
+                assert self.headers['Authorization'] == 'Bearer test-key'
+                assert payload['text'] == '测试语音'
+                buffer = io.BytesIO()
+                with wave.open(buffer,'wb') as wav:
+                    wav.setparams((1,2,24000,0,'NONE','not compressed'))
+                    wav.writeframes(b'\x00' * 2400)
+                audio = buffer.getvalue()
+                if protocol == 'fish':
+                    assert self.headers['model'] == 'voice-model'
+                    assert payload['reference_id'] == 'voice-id' and payload['format'] == 'wav'
+                    self.respond(200,audio,'audio/wav')
+                else:
+                    assert payload['voice_setting']['voice_id'] == 'voice-id'
+                    assert payload['output_format'] == 'hex'
+                    self.respond(200,json.dumps({'data':{'audio':audio.hex()},'base_resp':{'status_code':0}}).encode())
+                requests.append((protocol,['voice']))
+                return
             if protocol == 'claude':
                 assert self.path == '/claude/messages' and self.headers['x-api-key'] == 'test-key'
                 assert self.headers['anthropic-version'] == '2026-10-21'
@@ -28,6 +48,7 @@ class Api(BaseHTTPRequestHandler):
                 messages = [m['content'] for m in payload['messages'][1:]]
             requests.append((protocol, messages))
             text = 'pong'
+            if messages[-1].startswith('写 2 条不同'): text = json.dumps(['电波到了','桌边见'],ensure_ascii=False)
             status = 200
             if messages[-1] == '第一轮': text = '第一轮回复'
             if messages[-1] == '第二轮':
@@ -46,9 +67,11 @@ class Api(BaseHTTPRequestHandler):
         except Exception as error:
             failures.append(repr(error))
             status, reply = 500, {}
-        data = json.dumps(reply).encode()
+        self.respond(status,json.dumps(reply).encode())
+
+    def respond(self,status,data,content_type='application/json'):
         self.send_response(status)
-        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Type',content_type)
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -64,6 +87,6 @@ with ThreadingHTTPServer(('127.0.0.1',0), Api) as server:
             print(log.read_text(encoding='utf8'))
         raise SystemExit(result.returncode)
     assert not failures, failures
-    assert len(requests) == 11, requests
+    assert len(requests) == 14, requests
     server.shutdown()
-    print('Six profiles, settings connection test, two-turn context, and retry passed.')
+    print('Six profiles, settings connection test, two-turn context, retry, idle generation, and both TTS adapters passed.')

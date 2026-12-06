@@ -1,4 +1,4 @@
-﻿param([string]$AiModule, [switch]$SmokeTest, [switch]$IntegrationTest)
+﻿param([string]$AiModule, [string]$DesktopModule, [string]$CompanionModule, [string]$VoiceModule, [switch]$SmokeTest, [switch]$IntegrationTest)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, System.Windows.Forms, System.Drawing
 if (!$AiModule) { throw '请启动 dist/ElectricPet.exe，或使用 Build.ps1 从源码构建。' }
@@ -17,6 +17,9 @@ try {
 } catch { Write-Warning '无法读取旧设置，已使用默认值。' }
 
 . ([scriptblock]::Create($AiModule))
+. ([scriptblock]::Create($DesktopModule))
+. ([scriptblock]::Create($CompanionModule))
+. ([scriptblock]::Create($VoiceModule))
 
 function Save-Settings {
     $null = New-Item -ItemType Directory -Force -Path $script:root
@@ -60,7 +63,8 @@ foreach ($key in @('idle','hover','click')) {
 }
 $iconStream = [ElectricPetHost]::Asset('pet.ico')
 try {
-    $script:appIcon = [Windows.Media.Imaging.BitmapFrame]::Create($iconStream,'PreservePixelFormat','OnLoad')
+    $decoder = [Windows.Media.Imaging.IconBitmapDecoder]::new($iconStream,'PreservePixelFormat','OnLoad')
+    $script:appIcon = $decoder.Frames | Sort-Object PixelWidth -Descending | Select-Object -First 1
     $script:pet.Icon = $script:appIcon
 } finally { $iconStream.Dispose() }
 $script:artCache = @{}
@@ -134,7 +138,7 @@ function Get-ThemeVariant {
 }
 
 function Update-Theme {
-    if (!$script:settingsWindow -and !$script:chat) { return }
+    if (!$script:settingsWindow -and !$script:chat -and !$script:bubble -and !$script:menuPanel) { return }
     $variant = Get-ThemeVariant
     $name = $script:state.scheme
     if (!$script:themes.Contains($name)) { $name = '黑白' }
@@ -161,7 +165,7 @@ function Update-Theme {
     }
     $luminance = 0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2]
     $resources['AccentText'] = if ($luminance -gt 0.179) { [Windows.Media.Brushes]::Black } else { [Windows.Media.Brushes]::White }
-    foreach ($window in @($script:settingsWindow,$script:chat)) {
+    foreach ($window in @($script:settingsWindow,$script:chat,$script:bubble,$script:menuPanel)) {
         if (!$window) { continue }
         foreach ($role in $resources.Keys) { $window.Resources[$role] = $resources[$role] }
     }
@@ -190,26 +194,10 @@ function Show-Settings {
     if ($script:settingsWindow) { $script:settingsWindow.Activate(); return }
     $script:settingsWindow = [Windows.Markup.XamlReader]::Parse(@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="电波桌宠 · 设置" Width="730" Height="530" MinWidth="560" MinHeight="430"
+ Title="电波桌宠 · 设置" Width="870" Height="688" MinWidth="610" MinHeight="470" WindowStyle="None"
  WindowStartupLocation="CenterScreen" Background="{DynamicResource Window}" Foreground="{DynamicResource Text}" FontFamily="Microsoft YaHei UI">
  <Window.Resources>
 
-  <Style TargetType="Button">
-   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
-   <Setter Property="Background" Value="{DynamicResource Surface}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
-  </Style>
-  <Style TargetType="TextBox">
-   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
-   <Setter Property="Background" Value="{DynamicResource Surface}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
-   <Setter Property="CaretBrush" Value="{DynamicResource Text}"/>
-  </Style>
-  <Style TargetType="PasswordBox">
-   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
-   <Setter Property="Background" Value="{DynamicResource Surface}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
-  </Style>
   <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{DynamicResource Text}"/></Style>
   <Style TargetType="ListBoxItem">
    <Setter Property="Foreground" Value="{DynamicResource Text}"/>
@@ -229,24 +217,42 @@ function Show-Settings {
    </ControlTemplate></Setter.Value></Setter>
   </Style>
  </Window.Resources>
- <Grid Margin="22">
-  <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-  <DockPanel Margin="0,0,20,0" Background="{DynamicResource Sidebar}">
-   <TextBlock DockPanel.Dock="Top" Text="电波桌宠" FontSize="21" FontWeight="Bold" Margin="10,8,0,14"/>
-   <ListBox Name="Nav" BorderThickness="0" Background="Transparent" FontSize="14"/>
+ <Border Background="{DynamicResource Window}" BorderBrush="{DynamicResource Border}" BorderThickness="1" Padding="16,0,16,16">
+ <DockPanel>
+  <DockPanel DockPanel.Dock="Top" Height="53" LastChildFill="False">
+   <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+    <Image Name="WindowMark" Width="29" Height="29" Margin="2,0,9,0"/>
+    <TextBlock Text="电波桌宠" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+   </StackPanel>
+   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+    <Button Name="MinimizeWindow" AutomationProperties.Name="最小化" Content="—" Background="Transparent" BorderThickness="0"/>
+    <Button Name="CloseWindow" AutomationProperties.Name="关闭" Content="×" Background="Transparent" BorderThickness="0" FontSize="17"/>
+   </StackPanel>
   </DockPanel>
-  <Border Grid.Column="1" Background="{DynamicResource Panel}" CornerRadius="12" Padding="24">
-   <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Name="Body"/></ScrollViewer>
-  </Border>
- </Grid>
+  <Grid>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="182"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border Background="{DynamicResource Sidebar}" CornerRadius="12" Padding="10,12" Margin="0,0,12,0">
+    <DockPanel>
+     <TextBlock DockPanel.Dock="Top" Text="设置" FontSize="19" FontWeight="SemiBold" Margin="10,4,0,12"/>
+     <ListBox Name="Nav" BorderThickness="0" Background="Transparent" FontSize="14"/>
+    </DockPanel>
+   </Border>
+   <Border Grid.Column="1" Background="{DynamicResource Panel}" CornerRadius="12" Padding="23,19">
+    <ScrollViewer Name="SettingsScroll" VerticalScrollBarVisibility="Auto"><StackPanel Name="Body"/></ScrollViewer>
+   </Border>
+  </Grid>
+ </DockPanel>
+ </Border>
 </Window>
 '@)
+    $script:settingsWindow.Resources.MergedDictionaries.Add((New-WidgetStyles))
+    Set-WindowChrome $script:settingsWindow
     $script:settingsWindow.Icon = $script:appIcon
     $script:appliedTheme = ''
     Update-Theme
     $nav = $script:settingsWindow.FindName('Nav')
     $script:body = $script:settingsWindow.FindName('Body')
-    foreach ($name in @('外观','立绘与差分','桌面与互动','AI 与会话','人设与世界书','语音','主动消息与感知')) { $null = $nav.Items.Add($name) }
+    foreach ($name in @('外观','立绘与差分','桌面与互动','AI 与会话','人设与世界书','语音','待机发言','桌面感知')) { $null = $nav.Items.Add($name) }
     $nav.Add_SelectionChanged({ Render-Settings ([string]$this.SelectedItem) })
     $script:settingsWindow.Add_Closed({ $script:settingsWindow = $null; $script:themedSettings = $null })
     $nav.SelectedIndex = 0
@@ -258,11 +264,12 @@ function Add-Label([string]$Value,[int]$Size = 14) {
     $label.Text = $Value
     $label.TextWrapping = 'Wrap'
     $label.FontSize = $Size
+    if ($Size -ge 22) { $label.FontWeight = 'SemiBold' }
     $label.Margin = '0,0,0,12'
     $null = $script:body.Children.Add($label)
 }
 
-function Add-Button([string]$Title,[string]$Tag,[scriptblock]$Callback) {
+function Add-Button([string]$Title,[string]$Tag,[scriptblock]$Callback,$Container = $script:body) {
     $button = [Windows.Controls.Button]::new()
     $button.Content = $Title
     $button.Tag = $Tag
@@ -270,12 +277,13 @@ function Add-Button([string]$Title,[string]$Tag,[scriptblock]$Callback) {
     $button.Margin = '0,0,0,10'
     $button.HorizontalAlignment = 'Left'
     $button.Add_Click($Callback)
-    $null = $script:body.Children.Add($button)
+    $null = $Container.Children.Add($button)
 }
 
 function Render-Settings([string]$Page) {
     $script:body.Children.Clear()
-    Add-Label $Page 24
+    $script:settingsWindow.FindName('SettingsScroll').ScrollToTop()
+    Add-Label $Page 28
     switch ($Page) {
         '外观' {
             Add-ThemeSelector '明暗模式' 'mode' @('跟随系统','日间','夜间')
@@ -309,9 +317,32 @@ function Render-Settings([string]$Page) {
         '立绘与差分' {
             Add-Label '从本机选图。支持 PNG、JPEG、BMP，透明立绘推荐 PNG。'
             $names = @{idle='待机立绘';hover='悬停差分';click='点击差分'}
+            $gallery = New-Object Windows.Controls.WrapPanel
+            $gallery.Margin = '0,4,0,10'
+            $null = $script:body.Children.Add($gallery)
             foreach ($key in @('idle','hover','click')) {
                 $status = if ($script:artCache[$key]) { '自定义' } else { '默认' }
-                Add-Button ("导入 " + $names[$key] + " · " + $status) $key {
+                $tile = New-Object Windows.Controls.Border
+                $tile.Width = 183
+                $tile.Padding = '11'
+                $tile.Margin = '0,0,8,8'
+                $tile.CornerRadius = '10'
+                $tile.BorderThickness = '1'
+                $tile.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty,'Border')
+                $tile.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Surface')
+                $card = New-Object Windows.Controls.StackPanel
+                $tile.Child = $card
+                $null = $gallery.Children.Add($tile)
+                $preview = New-Object Windows.Controls.Image
+                $preview.Height = 120
+                $preview.Source = if ($script:artCache[$key]) { $script:artCache[$key] } elseif ($script:artCache['idle']) { $script:artCache['idle'] } else { $script:example[$key] }
+                $null = $card.Children.Add($preview)
+                $caption = New-Object Windows.Controls.TextBlock
+                $caption.Text = "$($names[$key]) · $status"
+                $caption.FontSize = 13
+                $caption.Margin = '0,4,0,9'
+                $null = $card.Children.Add($caption)
+                Add-Button '选择图片' $key {
                     $key = [string]$this.Tag
                     $picker = [Microsoft.Win32.OpenFileDialog]::new()
                     $picker.Filter = '图片 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp'
@@ -331,7 +362,7 @@ function Render-Settings([string]$Page) {
                         Set-Art idle
                         Render-Settings '立绘与差分'
                     } catch { $null = [Windows.MessageBox]::Show($_.Exception.Message,'导入失败') }
-                }
+                } $card
             }
             Add-Button '恢复示例立绘' '' {
                 foreach ($key in @('idle','hover','click')) { $script:state[$key] = '' }
@@ -384,8 +415,9 @@ function Render-Settings([string]$Page) {
         }
         'AI 与会话' { Show-AiSettings }
         '人设与世界书' { Add-Label '角色人设、预设、世界书与上下文预览将在 M1 实现。' }
-        '语音' { Add-Label 'Fish Audio 和 MiniMax 朗读、音色切换与试听将在 M2 实现。' }
-        '主动消息与感知' { Add-Label '主动消息将在 M2 实现。屏幕观察将在 M3 实现，默认关闭。' }
+        '语音' { Show-VoiceSettings }
+        '待机发言' { Show-IdleSettings }
+        '桌面感知' { Add-Label '待机发言根据本机空闲时间触发。屏幕观察将在 M3 实现。' }
     }
 }
 
@@ -429,12 +461,14 @@ $script:art.Add_MouseLeftButtonUp({
     Set-Art click
     $script:reaction.Start()
 })
-$script:art.Add_MouseRightButtonUp({ Show-Settings })
+$script:art.Add_MouseRightButtonUp({ Show-PetMenu })
+$script:pet.Add_LocationChanged({ if ($script:bubble -and $script:bubble.IsVisible) { Move-IdleBubble } })
 $script:displayTimer = [Windows.Threading.DispatcherTimer]::new()
 $script:displayTimer.Interval = [TimeSpan]::FromSeconds(2)
 $script:displayKey = ''
 $script:displayTimer.Add_Tick({
     Update-Theme
+    Update-Idle
     $layout = [Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.WorkingArea.ToString() }
     $key = $layout -join '|'
     if ($key -ne $script:displayKey -and !$script:press -and $script:pet.IsVisible) {
@@ -475,6 +509,22 @@ if ($SmokeTest) {
     if (!$script:chat.IsVisible) { throw 'Chat window did not load' }
     $script:testNav.SelectedIndex = 1
     if ($IntegrationTest) { Invoke-AiIntegrationTest }
+    $script:testNav.SelectedItem = '语音'
+    if (@($script:body.Children | Where-Object { $_ -is [Windows.Controls.ComboBox] })[0].Items.Count -ne 2) { throw 'Speech providers are missing' }
+    $script:testNav.SelectedItem = '待机发言'
+    Show-IdleBubble '气泡预览'
+    if (!$script:bubble.IsVisible -or $script:bubble.FindName('Line').Text -ne '气泡预览') { throw 'Idle bubble failed' }
+    Show-PetMenu
+    if (!$script:petMenu.IsOpen -or !$script:petMenu.FindName('MenuIdle')) { throw 'Pet menu failed' }
+    $script:petMenu.IsOpen = $false
+    $draft = @{ enabled=$true; minutes=5; quiet=$true; from='23:00'; until='08:00'; count=20; lines=@('早安','早安','有电波') }
+    $idleCheck = Convert-IdleSettings $draft
+    if ($idleCheck.lines.Count -ne 2 -or !(Test-Quiet $idleCheck ([TimeSpan]::FromHours(1))) -or
+        (Test-Quiet $idleCheck ([TimeSpan]::FromHours(12)))) { throw 'Idle validation failed' }
+    $draft.lines = @(1..21 | ForEach-Object { "台词 $_" })
+    $rejected = $false
+    try { $null = Convert-IdleSettings $draft } catch { $rejected = $true }
+    if (!$rejected) { throw 'Idle limit failed' }
     $script:chat.Close()
     $script:state.min = 120
     $script:state.max = 300
@@ -496,13 +546,9 @@ $script:tray = [Windows.Forms.NotifyIcon]::new()
 $trayIconStream = [ElectricPetHost]::Asset('pet.ico')
 $script:tray.Icon = [Drawing.Icon]::new($trayIconStream)
 $script:tray.Text = '电波桌宠'
-$script:tray.ContextMenuStrip = [Windows.Forms.ContextMenuStrip]::new()
-$null = $script:tray.ContextMenuStrip.Items.Add('聊天', $null, [EventHandler]{ Show-Chat })
-$null = $script:tray.ContextMenuStrip.Items.Add('设置', $null, [EventHandler]{ Show-Settings })
-$null = $script:tray.ContextMenuStrip.Items.Add('显示 / 隐藏', $null, [EventHandler]{
-    if ($script:pet.IsVisible) { $script:pet.Hide() } else { $script:pet.Show(); Keep-Visible }
+$script:tray.Add_MouseUp({
+    if ($_.Button -eq [Windows.Forms.MouseButtons]::Right) { Show-PetMenu }
 })
-$null = $script:tray.ContextMenuStrip.Items.Add('退出', $null, [EventHandler]{ $script:app.Shutdown() })
 $script:tray.Add_DoubleClick({ Show-Chat })
 $script:tray.Visible = $true
 try {
@@ -511,6 +557,7 @@ try {
     $null = $script:app.Run()
 } finally {
     $script:displayTimer.Stop()
+    Stop-Voice
     $script:tray.Icon.Dispose()
     $script:tray.Dispose()
     $trayIconStream.Dispose()

@@ -348,6 +348,7 @@ function Send-Chat([switch]$Retry) {
             $script:history = $history
             if ($script:chat) { Render-Chat }
             Update-ChatControls ''
+            Invoke-AutoVoice $reply 'chat'
         } {
             param($message)
             $script:chatJob = $null
@@ -361,19 +362,21 @@ function Show-Chat {
     if ($script:chat) { $null = $script:chat.Activate(); return }
     $script:chat = [Windows.Markup.XamlReader]::Parse(@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- Title="电波桌宠 · 对话" Width="640" Height="710" MinWidth="460" MinHeight="460"
+ Title="电波桌宠 · 对话" Width="640" Height="710" MinWidth="460" MinHeight="460" WindowStyle="None"
  FontFamily="Microsoft YaHei UI" FontSize="14" WindowStartupLocation="CenterScreen"
  Background="{DynamicResource Window}" Foreground="{DynamicResource Text}">
- <Window.Resources>
-  <Style TargetType="Button">
-   <Setter Property="Padding" Value="13,7"/>
-   <Setter Property="Margin" Value="8,0,0,0"/>
-   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
-   <Setter Property="Background" Value="{DynamicResource Surface}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
-  </Style>
- </Window.Resources>
- <DockPanel Margin="24">
+ <Border Background="{DynamicResource Window}" BorderBrush="{DynamicResource Border}" BorderThickness="1" Padding="18,0,18,18">
+ <DockPanel>
+  <DockPanel DockPanel.Dock="Top" Height="53" LastChildFill="False">
+   <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+    <Image Name="WindowMark" Width="28" Height="28" Margin="2,0,8,0"/>
+    <TextBlock Text="电波桌宠" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+   </StackPanel>
+   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+    <Button Name="MinimizeWindow" AutomationProperties.Name="最小化" Content="—" Background="Transparent" BorderThickness="0"/>
+    <Button Name="CloseWindow" AutomationProperties.Name="关闭" Content="×" Background="Transparent" BorderThickness="0" FontSize="17"/>
+   </StackPanel>
+  </DockPanel>
   <Border DockPanel.Dock="Top" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Border}"
    BorderThickness="1" CornerRadius="14" Padding="17,13" Margin="0,0,0,14">
    <DockPanel>
@@ -407,8 +410,11 @@ function Show-Chat {
   </Border>
   <ScrollViewer Name="ChatScroll" VerticalScrollBarVisibility="Auto"><StackPanel Name="Transcript"/></ScrollViewer>
  </DockPanel>
+ </Border>
 </Window>
 '@)
+    $script:chat.Resources.MergedDictionaries.Add((New-WidgetStyles))
+    Set-WindowChrome $script:chat
     $script:chat.Icon = $script:appIcon
     $script:chat.FindName('SendButton').Add_Click({ Send-Chat })
     $script:chat.FindName('RetryButton').Add_Click({ Send-Chat -Retry })
@@ -500,4 +506,25 @@ function Invoke-AiIntegrationTest {
     Send-Chat -Retry
     Wait-AiTest { $null -eq $script:chatJob }
     if ($script:history.Count -ne 6 -or $script:history[5].content -ne '重试成功') { throw 'Retry did not preserve a single user turn' }
+
+    $script:settingsWindow.FindName('Nav').SelectedItem = '待机发言'
+    $idleActions = @($script:body.Children | Where-Object { $_ -is [Windows.Controls.WrapPanel] })
+    $generate = $idleActions[1].Children[1]
+    $form = $generate.Tag
+    $form.editor.Text = '已有台词'
+    $form.count.Text = '2'
+    $generate.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    Wait-AiTest { $generate.IsEnabled }
+    if ($form.editor.Text -notmatch '电波到了' -or $form.editor.Text -notmatch '桌边见') { throw 'Idle generation failed' }
+    $idleActions[2].Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    $saved = Get-Content -Raw -LiteralPath $script:idlePath -Encoding UTF8 | ConvertFrom-Json
+    if ($saved.lines.Count -ne 3 -or $saved.count -ne 2) { throw 'Idle messages did not persist' }
+
+    foreach ($name in $script:voiceModels.Keys) {
+        $route = if ($name -eq 'Fish Audio') { 'fish' } else { 'minimax' }
+        $profile = @{url="$mock/$route";model='voice-model';voice='voice-id';secret=[ElectricPetHost]::Protect('test-key')}
+        $request = Get-VoiceRequest $name $profile '测试语音'
+        $bytes = [ElectricPetHost]::Speak($request.url,$request.fish,$request.model,$request.key,$request.json,[Threading.CancellationToken]::None).GetAwaiter().GetResult()
+        if ((Get-VoiceWave $request.fish $bytes).Length -le 44) { throw "$name voice failed" }
+    }
 }
