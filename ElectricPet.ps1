@@ -1,6 +1,7 @@
-﻿param([switch]$SmokeTest)
+﻿param([string]$AiModule, [switch]$SmokeTest, [switch]$IntegrationTest)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, System.Windows.Forms, System.Drawing
+if (!$AiModule) { throw '请启动 dist/ElectricPet.exe，或使用 Build.ps1 从源码构建。' }
 
 $script:root = Join-Path $env:LOCALAPPDATA 'ElectricPet'
 if ($SmokeTest) { $script:root = Join-Path $env:TEMP ('ElectricPet-test-' + [guid]::NewGuid()) }
@@ -14,6 +15,8 @@ try {
         }
     }
 } catch { Write-Warning '无法读取旧设置，已使用默认值。' }
+
+. ([scriptblock]::Create($AiModule))
 
 function Save-Settings {
     $null = New-Item -ItemType Directory -Force -Path $script:root
@@ -48,8 +51,18 @@ $script:art.Stretch = 'Uniform'
 $script:pet.Content = $script:art
 $script:example = @{}
 foreach ($key in @('idle','hover','click')) {
-    $script:example[$key] = Read-Art (Join-Path $PSScriptRoot "assets\$key.png")
+    $stream = [ElectricPetHost]::Asset("$key.png")
+    try {
+        $bitmap = [Windows.Media.Imaging.BitmapFrame]::Create($stream,'PreservePixelFormat','OnLoad')
+        $bitmap.Freeze()
+        $script:example[$key] = $bitmap
+    } finally { $stream.Dispose() }
 }
+$iconStream = [ElectricPetHost]::Asset('pet.ico')
+try {
+    $script:appIcon = [Windows.Media.Imaging.BitmapFrame]::Create($iconStream,'PreservePixelFormat','OnLoad')
+    $script:pet.Icon = $script:appIcon
+} finally { $iconStream.Dispose() }
 $script:artCache = @{}
 foreach ($key in @('idle','hover','click')) {
     if ($script:state[$key]) {
@@ -121,17 +134,19 @@ function Get-ThemeVariant {
 }
 
 function Update-Theme {
-    if (!$script:settingsWindow) { return }
+    if (!$script:settingsWindow -and !$script:chat) { return }
     $variant = Get-ThemeVariant
     $name = $script:state.scheme
     if (!$script:themes.Contains($name)) { $name = '黑白' }
     $accent = $script:state.accent
     $key = "$name/$variant/$accent"
-    if ($script:appliedTheme -eq $key) { return }
+    if ($script:appliedTheme -eq $key -and $script:settingsWindow -eq $script:themedSettings -and $script:chat -eq $script:themedChat) { return }
+    $script:themedSettings = $script:settingsWindow
+    $script:themedChat = $script:chat
     $script:appliedTheme = $key
     $colors = $script:themes[$name][$variant]
     $roles = 'Window','Sidebar','Panel','Text','Surface','Border','Accent'
-    $resources = $script:settingsWindow.Resources
+    $resources = [Windows.ResourceDictionary]::new()
     for ($index = 0; $index -lt $roles.Count; $index++) {
         $color = [Windows.Media.ColorConverter]::ConvertFromString($colors[$index])
         $resources[$roles[$index]] = [Windows.Media.SolidColorBrush]::new($color)
@@ -146,6 +161,10 @@ function Update-Theme {
     }
     $luminance = 0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2]
     $resources['AccentText'] = if ($luminance -gt 0.179) { [Windows.Media.Brushes]::Black } else { [Windows.Media.Brushes]::White }
+    foreach ($window in @($script:settingsWindow,$script:chat)) {
+        if (!$window) { continue }
+        foreach ($role in $resources.Keys) { $window.Resources[$role] = $resources[$role] }
+    }
 }
 
 function Add-ThemeSelector([string]$Label, [string]$Setting, [string[]]$Options) {
@@ -186,6 +205,11 @@ function Show-Settings {
    <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
    <Setter Property="CaretBrush" Value="{DynamicResource Text}"/>
   </Style>
+  <Style TargetType="PasswordBox">
+   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+   <Setter Property="Background" Value="{DynamicResource Surface}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+  </Style>
   <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{DynamicResource Text}"/></Style>
   <Style TargetType="ListBoxItem">
    <Setter Property="Foreground" Value="{DynamicResource Text}"/>
@@ -217,13 +241,14 @@ function Show-Settings {
  </Grid>
 </Window>
 '@)
+    $script:settingsWindow.Icon = $script:appIcon
     $script:appliedTheme = ''
     Update-Theme
     $nav = $script:settingsWindow.FindName('Nav')
     $script:body = $script:settingsWindow.FindName('Body')
     foreach ($name in @('外观','立绘与差分','桌面与互动','AI 与会话','人设与世界书','语音','主动消息与感知')) { $null = $nav.Items.Add($name) }
     $nav.Add_SelectionChanged({ Render-Settings ([string]$this.SelectedItem) })
-    $script:settingsWindow.Add_Closed({ $script:settingsWindow = $null })
+    $script:settingsWindow.Add_Closed({ $script:settingsWindow = $null; $script:themedSettings = $null })
     $nav.SelectedIndex = 0
     $script:settingsWindow.Show()
 }
@@ -357,7 +382,7 @@ function Render-Settings([string]$Page) {
                 $script:fields.size.Text = [string]$script:state.size
             }
         }
-        'AI 与会话' { Add-Label '计划接入 OpenAI、自定义 OpenAI 兼容、DeepSeek、硅基流动、Claude 和 Gemini。模型连接与连续聊天将在 M1 实现。' }
+        'AI 与会话' { Show-AiSettings }
         '人设与世界书' { Add-Label '角色人设、预设、世界书与上下文预览将在 M1 实现。' }
         '语音' { Add-Label 'Fish Audio 和 MiniMax 朗读、音色切换与试听将在 M2 实现。' }
         '主动消息与感知' { Add-Label '主动消息将在 M2 实现。屏幕观察将在 M3 实现，默认关闭。' }
@@ -396,6 +421,10 @@ $script:art.Add_MouseLeftButtonUp({
     if (!$script:press) { return }
     $script:press = $null
     $script:art.ReleaseMouseCapture()
+    if ($_.ClickCount -ge 2 -or ($script:lastClick -and ([DateTime]::UtcNow - $script:lastClick).TotalMilliseconds -lt 400)) {
+        $script:lastClick = $null
+        Show-Chat
+    } else { $script:lastClick = [DateTime]::UtcNow }
     $script:reaction.Stop()
     Set-Art click
     $script:reaction.Start()
@@ -440,7 +469,13 @@ if ($SmokeTest) {
     $script:state.accent = '#9F92F6'
     Update-Theme
     if ($script:settingsWindow.Resources['Accent'].Color.ToString() -ne '#FF9F92F6') { throw 'Custom accent failed' }
+    $script:testNav.SelectedItem = 'AI 与会话'
+    if (@($script:body.Children | Where-Object { $_ -is [Windows.Controls.ComboBox] })[0].Items.Count -ne 6) { throw 'AI providers are missing' }
+    Show-Chat
+    if (!$script:chat.IsVisible) { throw 'Chat window did not load' }
     $script:testNav.SelectedIndex = 1
+    if ($IntegrationTest) { Invoke-AiIntegrationTest }
+    $script:chat.Close()
     $script:state.min = 120
     $script:state.max = 300
     $script:state.size = 400
@@ -454,19 +489,21 @@ if ($SmokeTest) {
     Remove-Item -LiteralPath $script:configPath
     $script:settingsWindow.Close()
     $script:app.Shutdown()
-    Write-Output 'M0 smoke test passed'
+    Write-Output 'Electric Pet smoke test passed'
     return
 }
 $script:tray = [Windows.Forms.NotifyIcon]::new()
-$script:tray.Icon = [Drawing.SystemIcons]::Application
+$trayIconStream = [ElectricPetHost]::Asset('pet.ico')
+$script:tray.Icon = [Drawing.Icon]::new($trayIconStream)
 $script:tray.Text = '电波桌宠'
 $script:tray.ContextMenuStrip = [Windows.Forms.ContextMenuStrip]::new()
+$null = $script:tray.ContextMenuStrip.Items.Add('聊天', $null, [EventHandler]{ Show-Chat })
 $null = $script:tray.ContextMenuStrip.Items.Add('设置', $null, [EventHandler]{ Show-Settings })
 $null = $script:tray.ContextMenuStrip.Items.Add('显示 / 隐藏', $null, [EventHandler]{
     if ($script:pet.IsVisible) { $script:pet.Hide() } else { $script:pet.Show(); Keep-Visible }
 })
 $null = $script:tray.ContextMenuStrip.Items.Add('退出', $null, [EventHandler]{ $script:app.Shutdown() })
-$script:tray.Add_DoubleClick({ Show-Settings })
+$script:tray.Add_DoubleClick({ Show-Chat })
 $script:tray.Visible = $true
 try {
     $script:pet.Show()
@@ -474,5 +511,7 @@ try {
     $null = $script:app.Run()
 } finally {
     $script:displayTimer.Stop()
+    $script:tray.Icon.Dispose()
     $script:tray.Dispose()
+    $trayIconStream.Dispose()
 }
